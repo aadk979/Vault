@@ -1,0 +1,25 @@
+{
+  "name": "@platform/storage-server-sdk",
+  "version": "1.0.0",
+  "description": "Localhost REST bridge for the Digital Storage Platform. Spins up an Express server exposing the full SDK so apps in any language can use it over HTTP without porting the client.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": { "storage-server-sdk": "dist/bin.js" },
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/bin.js"
+  },
+  "dependencies": {
+    "@platform/storage-sdk": "file:../sdk",
+    "express": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^20.14.0",
+    "typescript": "^5.5.4"
+  }
+}

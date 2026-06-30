@@ -1,0 +1,141 @@
+==============================================================================
+AWS PRODUCTION SETUP — Storage App
+S3 bucket, Redis (ElastiCache), and Email (Nodemailer + SES SMTP)
+==============================================================================
+
+
+------------------------------------------------------------------------------
+1. CODE CHANGES (already applied — Resend swapped for Nodemailer)
+------------------------------------------------------------------------------
+
+- src/lib/email.ts  : replaced the Resend fetch call with a Nodemailer SMTP
+                      transport (lazily created and cached). Console-logging
+                      fallback when SMTP_HOST is unset is preserved, so local
+                      dev still needs no external account.
+- src/config.ts     : email.resendApiKey -> email.smtp.{host,port,secure,user,pass}
+- .env.example      : RESEND_API_KEY -> SMTP_HOST/PORT/SECURE/USER/PASS
+- package.json      : added nodemailer + @types/nodemailer (installed,
+                      typecheck passes)
+
+
+------------------------------------------------------------------------------
+2. AWS S3 BUCKET SETUP
+------------------------------------------------------------------------------
+
+NOTE: the app does direct browser -> S3 presigned PUT uploads, so bucket CORS
+is REQUIRED or uploads will fail.
+
+(use your real region, e.g. ap-southeast-1)
+
+a. Create the bucket:
+
+   aws s3api create-bucket \
+     --bucket yourbrand-storage-prod \
+     --region ap-southeast-1 \
+     --create-bucket-configuration LocationConstraint=ap-southeast-1
+
+b. Block public access (objects served via presigned URLs / CDN, never public):
+
+   aws s3api put-public-access-block --bucket yourbrand-storage-prod \
+     --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+
+c. CORS — save as cors.json, replace the origin with your frontend URL
+   (APP_PUBLIC_URL):
+
+   {
+     "CORSRules": [{
+       "AllowedOrigins": ["https://app.yourbrand.com"],
+       "AllowedMethods": ["GET", "PUT", "HEAD"],
+       "AllowedHeaders": ["*"],
+       "ExposeHeaders": ["ETag"],
+       "MaxAgeSeconds": 3000
+     }]
+   }
+
+   aws s3api put-bucket-cors --bucket yourbrand-storage-prod --cors-configuration file://cors.json
+
+d. IAM user/role for the backend — least-privilege policy scoped to the bucket:
+
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"],
+       "Resource": [
+         "arn:aws:s3:::yourbrand-storage-prod",
+         "arn:aws:s3:::yourbrand-storage-prod/*"
+       ]
+     }]
+   }
+
+   Create an IAM user with this policy, generate an access key.
+
+e. Production .env — you MUST clear S3_ENDPOINT and S3_FORCE_PATH_STYLE
+   (those are MinIO-only; leaving the endpoint set will break real S3):
+
+   S3_BUCKET=yourbrand-storage-prod
+   S3_REGION=ap-southeast-1
+   S3_ACCESS_KEY_ID=<iam-access-key>
+   S3_SECRET_ACCESS_KEY=<iam-secret>
+   S3_ENDPOINT=                 # leave empty for real AWS S3
+   S3_FORCE_PATH_STYLE=false
+
+   TIP: if the backend runs on EC2/ECS, attach the IAM ROLE to the instance/task
+   instead and drop the access keys — the AWS SDK picks up the role
+   automatically (you can leave the keys set or refactor s3.ts to omit
+   credentials).
+
+
+------------------------------------------------------------------------------
+3. REDIS SETUP (ElastiCache)
+------------------------------------------------------------------------------
+
+The app uses ioredis + BullMQ (maxRetriesPerRequest: null is already set, which
+BullMQ requires).
+
+Easiest path — ElastiCache for Redis (single node to start):
+
+1. ElastiCache console -> Create -> Redis OSS -> cluster mode DISABLED.
+2. Node type cache.t4g.micro (cheap, fine to start), 1 node, no replicas.
+3. SAME VPC as your backend (EC2/ECS). Subnet group = your private subnets.
+4. Security group: allow inbound TCP 6379 from the backend's security group only.
+5. For BullMQ, leave encryption in-transit OFF for the simplest setup — TLS
+   needs the rediss:// scheme and an ioredis tls option that is not wired up
+   yet. (Ask to add it if you require TLS.)
+6. Grab the primary endpoint and set:
+
+   REDIS_URL=redis://your-cluster.xxxx.ng.0001.apse1.cache.amazonaws.com:6379
+
+NOTE: ElastiCache is NOT publicly accessible — the backend must run inside the
+same VPC. You can't connect from your laptop directly (use a bastion / SSM
+tunnel for debugging).
+
+
+------------------------------------------------------------------------------
+4. EMAIL — AWS SES (SMTP, to match Nodemailer)
+------------------------------------------------------------------------------
+
+1. SES console -> Verify your sending domain (EMAIL_FROM domain) and add the
+   DKIM CNAMEs.
+2. Request production access (move out of sandbox) or you can only send to
+   verified addresses.
+3. SES -> SMTP settings -> Create SMTP credentials (this makes a dedicated IAM
+   user with SES SMTP perms).
+4. Set the prod .env using your SES region's SMTP endpoint:
+
+   EMAIL_FROM=noreply@yourbrand.com
+   SMTP_HOST=email-smtp.ap-southeast-1.amazonaws.com
+   SMTP_PORT=587
+   SMTP_SECURE=false           # 587 uses STARTTLS; set true + port 465 for implicit TLS
+   SMTP_USER=<SES SMTP username>
+   SMTP_PASS=<SES SMTP password>
+
+
+------------------------------------------------------------------------------
+OPTIONAL FOLLOW-UPS (ask if you want these)
+------------------------------------------------------------------------------
+
+- Wire up TLS for ElastiCache (rediss://) in redis.ts / queues.ts.
+- Refactor s3.ts to use an instance/task IAM role instead of static keys.
+
+==============================================================================
